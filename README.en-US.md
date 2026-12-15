@@ -2,7 +2,7 @@
 
 [Português (Brasil)](README.md) · **English (US)**
 
-Brewdrop is a small beverage-delivery counter used as a working sample of an event-driven Node.js and Python stack. It is meant to be read, run, and extended. It does not claim usage numbers or an operating history.
+Brewdrop simulates beverage orders. Node.js records the order, Python handles fulfillment and [Go tracking](services/tracking-service/README.md) follows delivery events through Kafka.
 
 ## Architecture
 
@@ -27,6 +27,13 @@ flowchart LR
   queue -->|maxReceiveCount 5| dlq
   queue --> fulfill
   fulfill --> ddb
+  topic --> tq["SQS · tracking-orders"]
+  tq --> bridge["Go · SQS adapter"]
+  bridge --> kafka["Kafka · tracking-events"]
+  simulator["Simulator"] --> kafka
+  kafka --> consumer["Go · tracking"]
+  consumer --> trackingDB[("PostgreSQL · tracking")]
+  consumer -->|invalid| bad["Kafka DLQ"]
 ```
 
 A failed SNS publish returns 503 and keeps the row. The same `Idempotency-Key` publishes the original event. A failed consume leaves the SQS message in place until the redrive policy moves it to the DLQ. A repeated event for an order that is already accepted does not change the DynamoDB item.
@@ -39,20 +46,21 @@ The sequence and the production/local split are in [docs/architecture.md](docs/a
 | --- | --- |
 | Orders API | Node.js 22, TypeScript, Fastify, Zod, PostgreSQL |
 | Fulfillment API and consumer | Python 3.12, FastAPI, boto3 |
-| Event bus | SNS topic to an SQS queue, plus a DLQ (`maxReceiveCount` 5) |
+| Messaging | SNS, two SQS queues with independent DLQs and Apache Kafka |
+| Tracking | Go, PostgreSQL, OpenTelemetry, Prometheus, Grafana and Jaeger |
 | Fulfillment store | DynamoDB, idempotent on `orderId` |
 | Local AWS | LocalStack 4.14 (SNS, SQS, DynamoDB) |
-| Containers | Dockerfiles for both services and the web page |
+| Containers | Dockerfiles for all three services and the web page |
 | Kubernetes | Helm chart `deploy/helm/delivery-platform` |
 | Cloud reference | Terraform: VPC, EKS, RDS PostgreSQL, SNS, SQS, DynamoDB, ECR, IRSA |
 | Web | React, TypeScript, Vite |
 | CI | GitHub Actions |
 
-Production data stores are RDS and DynamoDB. Compose runs PostgreSQL 16 and LocalStack instead. Resource names differ; both processes read them from the environment.
+Compose includes tracking and observability. Helm and Terraform cover orders and fulfillment.
 
 ## Run locally
 
-Docker is required.
+The demo uses Docker Compose, Bash, curl and jq.
 
 ```bash
 docker compose up --build -d
@@ -61,6 +69,9 @@ docker compose up --build -d
 
 | URL | What |
 | --- | --- |
+| http://localhost:8081/tracking/{orderId} | Delivery status and history |
+| http://localhost:3000/d/brew-tracking | Grafana |
+| http://localhost:16686 | Jaeger |
 | http://localhost:8080 | Web page |
 | http://localhost:3001/health | Orders health |
 | http://localhost:8000/health | Fulfillment health |
@@ -77,7 +88,7 @@ curl -s -X POST localhost:3001/orders \
 
 Then `GET /fulfillments/{id}` on port 8000 until `status` is `accepted`.
 
-`scripts/init-localstack.sh` creates the topic, queue, DLQ, subscription, and table. Compose runs it before the services start. It is safe to run again.
+`scripts/init-localstack.sh` creates the topic, both queues with their DLQs, the subscriptions and the table. Compose runs it before the services start. It is safe to run again.
 
 Stop and drop local data:
 
@@ -119,7 +130,13 @@ Fulfillment tests use moto. They do not need LocalStack.
 cd web && npm ci && npm run typecheck && npm run build
 ```
 
-The cross-service check is `./scripts/e2e-local.sh` after Compose is up.
+Run `./scripts/e2e-local.sh` to exercise early delivery, replay and final history. See the [recovery demo](services/tracking-service/README.md).
+
+```bash
+cd services/tracking-service
+go vet ./...
+go test -race ./...
+```
 
 ## Deploy to kind with Helm
 
@@ -163,10 +180,10 @@ terraform validate
 
 The agentic development lifecycle used for this repo has four steps. A longer note is in [docs/adlc.md](docs/adlc.md).
 
-1. **Spec.** `docs/specs/` is the assignment for each component: behavior, data, failures, and what a test must show. The event shape both services share is [docs/specs/event-contract.md](docs/specs/event-contract.md). An agent implements from the spec.
-2. **Implementation.** Cursor or Codex writes the code inside the constraints in [AGENTS.md](AGENTS.md) and `.cursor/rules/delivery-platform.mdc`: two services, parameterized SQL, idempotent consumption, no `terraform apply`. If the spec and the code disagree, the spec is updated in the same change.
+1. **Spec.** `docs/specs/` is the assignment for each component: behavior, data, failures, and what a test must show. The event shape the services share is [docs/specs/event-contract.md](docs/specs/event-contract.md). An agent implements from the spec.
+2. **Implementation.** Cursor or Codex writes the code inside the constraints in [AGENTS.md](AGENTS.md) and `.cursor/rules/delivery-platform.mdc`: three services, parameterized SQL, idempotent consumption, no `terraform apply`. If the spec and the code disagree, the spec is updated in the same change.
 3. **Human review.** A person checks the diff for retry and idempotency, for messages that must reach the DLQ, and for IAM that is wider than the topic, queue, and table. Tests do not replace that read.
-4. **Tests and CI.** Lint and tests for both services, web typecheck and build, `terraform fmt` / `validate`, and `helm lint` run on every pull request. The Compose script covers SNS → SQS → DynamoDB when that path changes.
+4. **Tests and CI.** Lint and tests for all three services, web typecheck and build, `terraform fmt` / `validate`, and `helm lint` run on every pull request. The Compose script covers both fulfillment and Kafka tracking.
 
 This is a description of the workflow the repository is set up for. It is not a measurement of speed or quality, and it does not attribute the work to a particular person.
 
@@ -176,6 +193,7 @@ This is a description of the workflow the repository is set up for. It is not a 
 | --- | --- |
 | [orders-service](docs/specs/orders-service.md) | HTTP API, PostgreSQL, SNS publish |
 | [fulfillment-service](docs/specs/fulfillment-service.md) | SQS consumer, DynamoDB, status API |
+| [tracking-service](docs/specs/tracking-service.md) | Go, Kafka, PostgreSQL, OpenTelemetry |
 | [event-contract](docs/specs/event-contract.md) | `order.created` |
 | [local-platform](docs/specs/local-platform.md) | Compose and LocalStack |
 | [infrastructure](docs/specs/infrastructure.md) | Terraform resources |

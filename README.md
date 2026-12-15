@@ -2,7 +2,7 @@
 
 **Português (Brasil)** · [English (US)](README.en-US.md)
 
-Brewdrop é um balcão pequeno de entrega de bebidas. Serve como exemplo executável de uma stack Node.js e Python orientada a eventos. O código foi feito para ser lido, executado e estendido. Não há números de uso nem histórico operacional atribuídos a ninguém.
+Brewdrop simula pedidos de bebidas. A API em Node.js registra o pedido, o serviço em Python cuida da expedição e o [tracking em Go](services/tracking-service/README.md) acompanha cada entrega pelo Kafka.
 
 ## Arquitetura
 
@@ -27,6 +27,13 @@ flowchart LR
   queue -->|maxReceiveCount 5| dlq
   queue --> fulfill
   fulfill --> ddb
+  topic --> tq["SQS · tracking-orders"]
+  tq --> bridge["Go · SQS adapter"]
+  bridge --> kafka["Kafka · tracking-events"]
+  simulator["Simulator"] --> kafka
+  kafka --> consumer["Go · tracking"]
+  consumer --> trackingDB[("PostgreSQL · tracking")]
+  consumer -->|invalid| bad["Kafka DLQ"]
 ```
 
 Se a publicação no SNS falha, a API responde 503 e a linha permanece. A mesma `Idempotency-Key` republica o evento original. Se o consumo falha, a mensagem fica na fila SQS até a política de redrive levá-la para a DLQ. Um evento repetido de um pedido já aceito não altera o item no DynamoDB.
@@ -39,20 +46,21 @@ A sequência e a diferença entre o ambiente local e o de produção estão em [
 | --- | --- |
 | API de pedidos | Node.js 22, TypeScript, Fastify, Zod, PostgreSQL |
 | API e consumidor de expedição | Python 3.12, FastAPI, boto3 |
-| Barramento | Tópico SNS para uma fila SQS, com DLQ (`maxReceiveCount` 5) |
+| Mensageria | SNS, duas filas SQS com DLQs independentes e Apache Kafka |
+| Rastreamento | Go, PostgreSQL, OpenTelemetry, Prometheus, Grafana e Jaeger |
 | Estado da expedição | DynamoDB, idempotente em `orderId` |
 | AWS local | LocalStack 4.14 (SNS, SQS, DynamoDB) |
-| Containers | Dockerfiles dos dois serviços e da página web |
+| Containers | Dockerfiles dos três serviços e da página web |
 | Kubernetes | Chart Helm `deploy/helm/delivery-platform` |
 | Referência de nuvem | Terraform: VPC, EKS, RDS PostgreSQL, SNS, SQS, DynamoDB, ECR, IRSA |
 | Web | React, TypeScript, Vite |
 | CI | GitHub Actions |
 
-Em produção os dados ficam no RDS e no DynamoDB. O Compose sobe PostgreSQL 16 e LocalStack no lugar deles. Os nomes dos recursos diferem; os dois processos leem esses nomes do ambiente.
+O Compose inclui o tracking e a observabilidade. O Helm e o Terraform cobrem pedidos e expedição.
 
 ## Rodar localmente
 
-É preciso ter Docker.
+A demonstração usa Docker Compose, Bash, curl e jq.
 
 ```bash
 docker compose up --build -d
@@ -61,6 +69,9 @@ docker compose up --build -d
 
 | URL | O que é |
 | --- | --- |
+| http://localhost:8081/tracking/{orderId} | Status e histórico da entrega |
+| http://localhost:3000/d/brew-tracking | Grafana |
+| http://localhost:16686 | Jaeger |
 | http://localhost:8080 | Página web |
 | http://localhost:3001/health | Saúde do orders |
 | http://localhost:8000/health | Saúde do fulfillment |
@@ -77,7 +88,7 @@ curl -s -X POST localhost:3001/orders \
 
 Depois, `GET /fulfillments/{id}` na porta 8000 até `status` ser `accepted`.
 
-`scripts/init-localstack.sh` cria o tópico, a fila, a DLQ, a subscription e a tabela. O Compose roda esse script antes dos serviços subirem. Rodar de novo é seguro.
+`scripts/init-localstack.sh` cria o tópico, as duas filas com suas DLQs, as assinaturas e a tabela. O Compose roda esse script antes dos serviços subirem. Rodar de novo é seguro.
 
 Parar e apagar os dados locais:
 
@@ -119,7 +130,13 @@ Os testes do fulfillment usam moto. Eles não precisam de LocalStack.
 cd web && npm ci && npm run typecheck && npm run build
 ```
 
-A checagem entre os dois serviços é `./scripts/e2e-local.sh`, com o Compose no ar.
+O teste `./scripts/e2e-local.sh` também simula uma entrega fora de ordem, repete o evento e valida o histórico. Veja [como reproduzir falhas e interpretar o painel](services/tracking-service/README.md).
+
+```bash
+cd services/tracking-service
+go vet ./...
+go test -race ./...
+```
 
 ## Deploy no kind com Helm
 
@@ -163,10 +180,10 @@ terraform validate
 
 O ciclo de desenvolvimento assistido por agentes deste repositório tem quatro passos. A nota mais longa está em [docs/adlc.md](docs/adlc.md).
 
-1. **Spec.** `docs/specs/` é o enunciado de cada componente: comportamento, dados, falhas e o que um teste precisa mostrar. A forma do evento compartilhada pelos dois serviços está em [docs/specs/event-contract.md](docs/specs/event-contract.md). Um agente implementa a partir da spec.
-2. **Implementação.** Cursor ou Codex escrevem o código dentro dos limites de [AGENTS.md](AGENTS.md) e `.cursor/rules/delivery-platform.mdc`: dois serviços, SQL parametrizado, consumo idempotente, sem `terraform apply`. Se a spec e o código divergem, a spec muda no mesmo commit.
+1. **Spec.** `docs/specs/` é o enunciado de cada componente: comportamento, dados, falhas e o que um teste precisa mostrar. A forma do evento compartilhada pelos serviços está em [docs/specs/event-contract.md](docs/specs/event-contract.md). Um agente implementa a partir da spec.
+2. **Implementação.** Cursor ou Codex escrevem o código dentro dos limites de [AGENTS.md](AGENTS.md) e `.cursor/rules/delivery-platform.mdc`: três serviços, SQL parametrizado, consumo idempotente, sem `terraform apply`. Se a spec e o código divergem, a spec muda no mesmo commit.
 3. **Revisão humana.** Uma pessoa lê o diff em busca de retry e idempotência, de mensagens que precisam chegar na DLQ e de IAM mais largo que o tópico, a fila e a tabela. Os testes não substituem essa leitura.
-4. **Testes e CI.** Lint e testes dos dois serviços, typecheck e build da web, `terraform fmt` / `validate` e `helm lint` rodam em todo pull request. O script do Compose cobre SNS → SQS → DynamoDB quando esse caminho muda.
+4. **Testes e CI.** Lint e testes dos três serviços, typecheck e build da web, `terraform fmt` / `validate` e `helm lint` rodam em todo pull request. O script do Compose cobre tanto a expedição quanto o rastreamento via Kafka.
 
 Isto descreve o fluxo para o qual o repositório está organizado. Não é uma medida de velocidade ou de qualidade, e não atribui o trabalho a uma pessoa específica.
 
@@ -176,6 +193,7 @@ Isto descreve o fluxo para o qual o repositório está organizado. Não é uma m
 | --- | --- |
 | [orders-service](docs/specs/orders-service.md) | API HTTP, PostgreSQL, publicação no SNS |
 | [fulfillment-service](docs/specs/fulfillment-service.md) | Consumidor SQS, DynamoDB, API de status |
+| [tracking-service](docs/specs/tracking-service.md) | Go, Kafka, PostgreSQL, OpenTelemetry |
 | [event-contract](docs/specs/event-contract.md) | `order.created` |
 | [local-platform](docs/specs/local-platform.md) | Compose e LocalStack |
 | [infrastructure](docs/specs/infrastructure.md) | Recursos de Terraform |

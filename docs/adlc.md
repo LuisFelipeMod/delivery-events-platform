@@ -6,11 +6,11 @@ This repository is organized so a coding agent can change it without inventing t
 
 Each component has a spec in `docs/specs/`. The spec is the assignment: purpose, non-goals, HTTP and event contracts, data, failure behavior, and what a test must show. An agent starts from that file, not from a one-line prompt.
 
-The event contract is separate because both services have to agree on it and neither owns the other's repository layout.
+The event contract is separate because orders, fulfillment and tracking agree on the SNS payload. The tracking spec owns the Kafka projection.
 
 ## 2. Implementation
 
-Cursor or Codex implements the spec inside the conventions in `AGENTS.md` and `.cursor/rules/delivery-platform.mdc`. Those files keep the agent inside this system: two services, parameterized SQL, idempotent consumption, no `terraform apply`.
+Cursor or Codex implements the spec inside the conventions in `AGENTS.md` and `.cursor/rules/delivery-platform.mdc`. Those files keep the agent inside this system: three services in Compose, parameterized SQL, idempotent consumption, no `terraform apply`.
 
 The agent is expected to match the code to the spec. If the spec is wrong, the spec changes in the same edit so the next session does not implement the old behavior.
 
@@ -22,7 +22,7 @@ A person reads the diff for the things the tests only partly cover:
 - Can the consumer write the same order twice?
 - Does an invalid message get deleted, or does it reach the DLQ?
 - Are IAM actions limited to the topic, queue, and table this service uses?
-- Did the change quietly add a third service or a new AWS product?
+- Can an early delivery be applied on replay after dispatch? Does a failed write leave the Kafka offset pending?
 
 ## 4. Tests and CI
 
@@ -30,6 +30,7 @@ The agent is not done because the process starts. CI on every pull request runs:
 
 - orders-service lint, typecheck, and tests, including PostgreSQL
 - fulfillment-service ruff and pytest
+- tracking-service formatting, vet and race tests, including PostgreSQL and Kafka recovery
 - web typecheck and production build
 - `terraform fmt -check` and `terraform validate`
 - `helm lint` and `helm template`

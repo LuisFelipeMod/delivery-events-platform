@@ -1,6 +1,6 @@
 # Architecture
 
-Brewdrop is a two-service order desk. The counter writes the order and emits a fact. The fulfillment desk reacts to that fact. Neither service calls the other over HTTP.
+Brewdrop publishes an order once per successful request and can retry with the original event ID. In Compose, SNS fans out to two independent queues. Fulfillment records order acceptance. Tracking records the delivery lifecycle.
 
 ```mermaid
 flowchart LR
@@ -21,6 +21,13 @@ flowchart LR
   queue -->|maxReceiveCount 5| dlq
   queue --> fulfill
   fulfill --> ddb
+  topic --> tq["SQS · tracking-orders"]
+  tq --> bridge["Go · SQS adapter"]
+  bridge --> kafka["Kafka · tracking-events"]
+  simulator["Simulator"] --> kafka
+  kafka --> consumer["Go · tracking"]
+  consumer --> trackingDB[("PostgreSQL · tracking")]
+  consumer -->|invalid| bad["Kafka DLQ"]
 ```
 
 ```mermaid
@@ -46,6 +53,10 @@ sequenceDiagram
 ```
 
 If SNS publish fails, the order row stays and the API returns 503. The same `Idempotency-Key` publishes the original event id. If the consumer fails, the message stays invisible until the visibility timeout and is then retried. After five receives it lands on the DLQ. A duplicate event for an order that is already accepted is deleted and does not change the DynamoDB item.
+
+The [tracking flow](specs/tracking-service.md) runs in Compose. The adapter and consumer share one Go process. The adapter sends only the projected event to Kafka. The simulator publishes dispatch and completion with the same order key. A consumer transaction locks the event ID, then the order for a new ID. The latest applied sequence supplies current status. Commit the Kafka offset only after the database or the malformed-record DLQ acknowledges the write.
+
+The [demo](../services/tracking-service/README.md) includes a replay and an outage exercise. The React page displays orders and fulfillment. Tracking is available through its HTTP API.
 
 Production targets are RDS PostgreSQL, the real SNS/SQS/DynamoDB resources, ECR, and EKS. Those are declared in Terraform and are not created by the Helm chart. Locally, Compose replaces RDS with Postgres and the AWS APIs with LocalStack. Resource names differ; both services read them from the environment.
 
