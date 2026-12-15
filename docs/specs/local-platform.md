@@ -15,13 +15,14 @@ Run orders, fulfillment, tracking, their data stores, messaging and observabilit
 | `fulfillment-service` | `services/fulfillment-service` Dockerfile | 8000 |
 | `tracking-db-init` | PostgreSQL client creates the tracking role and database | none |
 | `tracking-service` | Go API, SQS adapter and Kafka consumer | 8081 |
+| Local simulator | Separate listener inside tracking, proxied by web | 8082 (loopback) |
 | `kafka` | Apache Kafka in single-node KRaft mode | internal 9092 |
 | `prometheus` | Metrics scraped from tracking | 9090 |
 | `grafana` | Provisioned tracking dashboard | 3000 |
 | `jaeger` | Trace viewer | 16686 |
 | `web` | `web` Dockerfile | 8080 |
 
-`orders-service` starts after Postgres is healthy and `localstack-init` has exited 0. `fulfillment-service` starts after init exits 0.
+`orders-service` starts after Postgres is healthy and `localstack-init` has exited 0. `fulfillment-service` starts after init exits 0. The local web UI and simulator ports bind to loopback. Open the UI at `http://localhost:8080`.
 
 Local names, fixed by the init script:
 

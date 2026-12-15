@@ -88,8 +88,9 @@ services:
       args:
         VITE_ORDERS_API_URL: http://localhost:3001
         VITE_FULFILLMENT_API_URL: http://localhost:8000
+        VITE_DEMO_ENABLED: "true"
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     depends_on:
       - orders-service
       - fulfillment-service
@@ -148,9 +149,11 @@ services:
       AWS_SECRET_ACCESS_KEY: test
       SQS_QUEUE_URL: http://localstack:4566/000000000000/tracking-orders
       KAFKA_BROKERS: kafka:9092
+      TRACKING_DEMO_ADDR: ":8082"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     ports:
       - "127.0.0.1:8081:8081"
+      - "127.0.0.1:8082:8082"
 
   jaeger:
     image: jaegertracing/jaeger:2.23.0
