@@ -31,7 +31,16 @@ flowchart LR
 - A local script simulates the last two transitions. It waits for the expected predecessor through the read API before each publish, with a bounded timeout. It generates one stable event ID per transition and reuses the same payload on retry.
 - Tracking owns a separate database and migrations on the existing Compose PostgreSQL instance. It reads only its own data.
 
-Courier assignment, a write API, a new UI and automatic reconciliation of rejected events are outside v1.
+Courier assignment, direct writes through the tracking API and automatic reconciliation of rejected events are out of scope.
+
+## Local web simulator
+
+Only `TRACKING_DEMO_ADDR` enables a separate HTTP listener. The public tracking API remains read-only. The simulator is for a single local tracking instance and only accepts local hostnames. It exposes these endpoints through the web proxy.
+
+- `GET /demo/health` probes Kafka and the tracking PostgreSQL database with a deadline.
+- `POST /demo/orders/{orderId}/{action}` requires a same-origin browser request with `X-Brewdrop-Demo: 1`. Only tracked orders qualify. The server constructs the Kafka record itself. It accepts no custom topic or payload.
+- `dispatch` and `deliver` require the corresponding predecessor. `replay` repeats the last applied event with its original ID and time. `out-of-order` attempts delivery before dispatch or a regression after dispatch. `invalid` publishes an incomplete payload to exercise the DLQ.
+- A per-request Kafka header correlates a result only after the consumer commits its offset. Return the outcome and source coordinates, or 202 for a published event with unconfirmed processing. Invalid input, missing history, wrong state and infrastructure failure produce distinct errors. Never bypass the consumer or mutate the database directly.
 
 ## Kafka contract
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -77,11 +78,23 @@ func run(ctx context.Context) error {
 	publish := transport.Send(producer)
 	queue := transport.Queue{Client: sqs.NewFromConfig(cfg), URL: queueURL, Publish: publish, Record: metrics.Record}
 	consumer := transport.Consumer{Process: db.Process, Publish: publish, Record: metrics.Record}
-	server := &http.Server{Addr: addr, Handler: transport.Handler(db, metrics.Handler), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	workers, ctx := errgroup.WithContext(ctx)
+	serve(workers, ctx, addr, transport.Handler(db, metrics.Handler))
+	if demoAddr := os.Getenv("TRACKING_DEMO_ADDR"); demoAddr != "" {
+		demo := &transport.Demo{DB: db, Publish: publish, PingKafka: producer.Ping, PingPostgres: pool.Ping}
+		consumer.Committed = demo.Committed
+		serve(workers, ctx, demoAddr, demo.Handler())
+	}
 	workers.Go(func() error { return queue.Run(ctx) })
 	workers.Go(func() error { return consumer.Run(ctx, brokers, group) })
+	return workers.Wait()
+}
+
+func serve(workers *errgroup.Group, ctx context.Context, addr string, handler http.Handler) {
+	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 16 * time.Second, IdleTimeout: 60 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx }}
 	workers.Go(func() error {
+		slog.Info("starting HTTP listener", "address", addr)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return errors.New("HTTP listener failed")
 		}
@@ -93,6 +106,4 @@ func run(ctx context.Context) error {
 		defer cancel()
 		return server.Shutdown(shutdown)
 	})
-	slog.Info("starting tracking", "address", addr)
-	return workers.Wait()
 }

@@ -58,9 +58,10 @@ func PublishEvent(ctx context.Context, send Publish, e tracking.Event) error {
 }
 
 type Consumer struct {
-	Process Process
-	Publish Publish
-	Record  Measure
+	Process   Process
+	Publish   Publish
+	Record    Measure
+	Committed func(*kgo.Record, string)
 }
 
 type diagnostic struct {
@@ -120,6 +121,9 @@ func (c Consumer) handle(ctx context.Context, r *kgo.Record, commit func(context
 		return err
 	}
 	outcome = result
+	if c.Committed != nil {
+		c.Committed(r, outcome)
+	}
 	log.Info("record handled", "outcome", outcome)
 	return nil
 }
