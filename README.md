@@ -21,6 +21,8 @@ flowchart LR
 
   web -->|POST /orders| orders
   web -->|GET /fulfillments/id| fulfill
+  web -->|GET /tracking/id| consumer
+  web -->|POST /demo| simulator
   orders --> pg
   orders -->|order.created| topic
   topic --> queue
@@ -77,7 +79,32 @@ docker compose up --build -d
 | http://localhost:8000/health | Saúde do fulfillment |
 | http://localhost:8000/docs | OpenAPI do fulfillment |
 
-Criar um pedido na mão:
+## Testar pelo navegador
+
+Abra [Brewdrop](http://localhost:8080) no computador que executa o Compose. A página usa o idioma preferido do navegador e permite alternar entre pt-BR e en-US.
+
+1. Faça um pedido e aguarde as confirmações independentes da expedição e do rastreamento.
+2. Em **Testes do Kafka**, use **Reenviar evento**, **Fora de ordem** e **Evento inválido**. Confira a duplicata ignorada, a transição rejeitada e o envio à DLQ. Essas ações não acrescentam etapas ao histórico.
+3. Clique em **Simular saída para entrega** e depois em **Simular entrega**. O histórico deve terminar em **Entregue**. Cada teste mostra a partição e o offset do registro de origem.
+4. Confira a disponibilidade no topo da página e abra Grafana, Jaeger ou Prometheus na seção de observabilidade.
+
+Os GIFs reproduzem na interface os resultados observados no teste local com dados fictícios.
+
+### Do pedido à entrega
+
+![O formulário é preenchido, o pedido sai para entrega e o histórico confirma a entrega.](docs/media/delivery-pt-BR.gif)
+
+### Como testar os eventos do Kafka
+
+![Os botões de teste reproduzem uma duplicata, uma transição rejeitada e o envio de uma mensagem inválida à DLQ.](docs/media/kafka-pt-BR.gif)
+
+O simulador local publica eventos reais. Use dados fictícios. O teste opcional abaixo reproduz o roteiro no Chrome instalado com o ambiente local em execução. Ele cria um pedido e envia uma mensagem inválida à DLQ.
+
+```bash
+cd web && npm ci && npm run test:demo
+```
+
+## Criar um pedido pelo terminal
 
 ```bash
 curl -s -X POST localhost:3001/orders \
@@ -102,7 +129,7 @@ Para a página web contra APIs que já estão no ar, sem a imagem web do Compose
 cd web && npm ci && npm run dev
 ```
 
-O servidor de desenvolvimento faz proxy de `/orders-api` e `/fulfillment-api`. O detalhe está em [docs/specs/local-platform.md](docs/specs/local-platform.md).
+O servidor de desenvolvimento faz proxy de `/orders-api`, `/fulfillment-api`, `/tracking-api` e `/demo`. O detalhe está em [docs/specs/local-platform.md](docs/specs/local-platform.md).
 
 ## Testes
 
@@ -127,7 +154,7 @@ pytest
 Os testes do fulfillment usam moto. Eles não precisam de LocalStack.
 
 ```bash
-cd web && npm ci && npm run typecheck && npm run build
+cd web && npm ci && npm test && npm run typecheck && npm run build
 ```
 
 O teste `./scripts/e2e-local.sh` também simula uma entrega fora de ordem, repete o evento e valida o histórico. Veja [como reproduzir falhas e interpretar o painel](services/tracking-service/README.md).

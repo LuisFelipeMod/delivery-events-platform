@@ -4,6 +4,10 @@ O `tracking-service` acompanha a entrega de cada pedido do Brewdrop. Uma mensage
 
 ## Demonstração local
 
+Para testar os três serviços sem usar o terminal a cada ação, siga o [roteiro no navegador](../../README.md#testar-pelo-navegador). O simulador web usa uma porta separada da API de leitura. O Compose habilita essa porta apenas no ambiente local. Para executar o binário diretamente, defina `TRACKING_DEMO_ADDR=127.0.0.1:8082` somente em um ambiente de demonstração.
+
+Cada ação recebe um identificador temporário no cabeçalho Kafka. O simulador aguarda por até 12 segundos a confirmação do consumidor na mesma instância. O código HTTP 202 indica publicação sem confirmação do processamento. A interface continua consultando o histórico. Consulte o [contrato do simulador](../../docs/specs/tracking-service.md#local-web-simulator) para os detalhes.
+
 Na raiz do repositório, com Docker Compose, Bash, curl e jq disponíveis, execute os comandos abaixo.
 
 ```bash
@@ -94,5 +98,6 @@ O [teste de recuperação](internal/transport/recovery_test.go) usa um tópico e
 | `SQS_QUEUE_URL` | Fila exclusiva `tracking-orders`. O SDK usa região, endpoint e credenciais do ambiente. |
 | `KAFKA_BROKERS` | Endereços separados por vírgula. O Compose usa `kafka:9092`. |
 | `KAFKA_GROUP` | Grupo de consumo, padrão `tracking-v1`. |
+| `TRACKING_DEMO_ADDR` | Porta opcional do simulador local, desativada por padrão. A confirmação em memória exige uma única réplica. |
 | `TRACKING_ADDR` | Endereço HTTP, padrão `:8081`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Exportação opcional de traces por OTLP/HTTP. O Compose usa o Jaeger. |

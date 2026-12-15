@@ -15,6 +15,8 @@ flowchart LR
 
   web -->|POST /orders| orders
   web -->|GET /fulfillments/id| fulfill
+  web -->|GET /tracking/id| consumer
+  web -->|POST /demo| simulator
   orders --> pg
   orders -->|order.created| topic
   topic --> queue
@@ -56,7 +58,7 @@ If SNS publish fails, the order row stays and the API returns 503. The same `Ide
 
 The [tracking flow](specs/tracking-service.md) runs in Compose. The adapter and consumer share one Go process. The adapter sends only the projected event to Kafka. The simulator publishes dispatch and completion with the same order key. A consumer transaction locks the event ID, then the order for a new ID. The latest applied sequence supplies current status. Commit the Kafka offset only after the database or the malformed-record DLQ acknowledges the write.
 
-The [demo](../services/tracking-service/README.md) includes a replay and an outage exercise. The React page displays orders and fulfillment. Tracking is available through its HTTP API.
+The [demo](../services/tracking-service/README.md) includes a replay and an outage exercise. The React page polls fulfillment and tracking independently. In Compose, Nginx proxies the read API and a separate loopback-published Go simulator. The simulator sends a record with a correlation header, then waits for the local consumer to confirm its offset commit. The per-request confirmation channel is in memory and requires one tracking replica. A timeout leaves the action unconfirmed. The browser always renders persisted tracking history.
 
 Production targets are RDS PostgreSQL, the real SNS/SQS/DynamoDB resources, ECR, and EKS. Those are declared in Terraform and are not created by the Helm chart. Locally, Compose replaces RDS with Postgres and the AWS APIs with LocalStack. Resource names differ; both services read them from the environment.
 

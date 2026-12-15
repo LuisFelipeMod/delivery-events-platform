@@ -21,6 +21,8 @@ flowchart LR
 
   web -->|POST /orders| orders
   web -->|GET /fulfillments/id| fulfill
+  web -->|GET /tracking/id| consumer
+  web -->|POST /demo| simulator
   orders --> pg
   orders -->|order.created| topic
   topic --> queue
@@ -77,7 +79,32 @@ docker compose up --build -d
 | http://localhost:8000/health | Fulfillment health |
 | http://localhost:8000/docs | Fulfillment OpenAPI |
 
-Create an order by hand:
+## Test in the browser
+
+Open [Brewdrop](http://localhost:8080) on the Compose host. The page uses your browser preferences and lets you switch between en-US and pt-BR.
+
+1. Place an order and wait for independent fulfillment and tracking confirmations.
+2. Under **Kafka tests**, choose **Replay event**, **Out of order** and **Invalid event**. Verify the duplicate, rejection and DLQ outcomes. These actions leave the timeline unchanged.
+3. Select **Simulate dispatch**, then **Simulate delivery**. The timeline should end at **Delivered**. Each result includes the source partition and offset.
+4. Check service availability at the top of the page and open Grafana, Jaeger or Prometheus from the observability section.
+
+The GIFs replay the results observed in the local test using sample order data.
+
+### From order to delivery
+
+![The form is filled in, the order is dispatched, and the timeline confirms delivery.](docs/media/delivery-en-US.gif)
+
+### Testing Kafka events
+
+![The test buttons demonstrate a duplicate, a rejected transition and a malformed message sent to the DLQ.](docs/media/kafka-en-US.gif)
+
+The local simulator publishes real events. Use fictitious data. The optional test below follows this flow in an installed Chrome with the local stack running. It creates one order and sends one malformed record to the DLQ.
+
+```bash
+cd web && npm ci && npm run test:demo
+```
+
+## Create an order from the terminal
 
 ```bash
 curl -s -X POST localhost:3001/orders \
@@ -102,7 +129,7 @@ For the web page against already-running APIs, without the Compose web image:
 cd web && npm ci && npm run dev
 ```
 
-The dev server proxies `/orders-api` and `/fulfillment-api`. Details are in [docs/specs/local-platform.md](docs/specs/local-platform.md).
+The dev server proxies `/orders-api`, `/fulfillment-api`, `/tracking-api` and `/demo`. Details are in [docs/specs/local-platform.md](docs/specs/local-platform.md).
 
 ## Tests
 
@@ -127,7 +154,7 @@ pytest
 Fulfillment tests use moto. They do not need LocalStack.
 
 ```bash
-cd web && npm ci && npm run typecheck && npm run build
+cd web && npm ci && npm test && npm run typecheck && npm run build
 ```
 
 Run `./scripts/e2e-local.sh` to exercise early delivery, replay and final history. See the [recovery demo](services/tracking-service/README.md).
