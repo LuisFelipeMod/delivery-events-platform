@@ -60,6 +60,49 @@ jobs:
       - run: ruff check src tests
       - run: pytest
 
+  tracking:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tracking
+          POSTGRES_PASSWORD: tracking
+          POSTGRES_DB: tracking_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tracking -d tracking_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      kafka:
+        image: apache/kafka:4.2.2
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"
+          --health-interval 10s
+          --health-timeout 8s
+          --health-retries 12
+    defaults:
+      run:
+        working-directory: services/tracking-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/tracking-service/go.mod
+          cache-dependency-path: services/tracking-service/go.sum
+      - run: test -z "$(gofmt -l cmd internal)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+        env:
+          TRACKING_TEST_DATABASE_URL: postgres://tracking:tracking@localhost:5432/tracking_test
+          TRACKING_TEST_BROKER: localhost:9092
+      - run: docker compose config --quiet
+        working-directory: .
+
   web:
     runs-on: ubuntu-latest
     defaults:

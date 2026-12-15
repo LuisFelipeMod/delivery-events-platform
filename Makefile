@@ -1,6 +1,6 @@
-.PHONY: test test-orders test-fulfillment lint up down e2e tf-validate helm-lint
+.PHONY: test test-orders test-fulfillment test-tracking lint up down e2e tf-validate helm-lint
 
-test: test-orders test-fulfillment
+test: test-orders test-fulfillment test-tracking
 
 test-orders:
 	cd services/orders-service && npm test
@@ -8,7 +8,11 @@ test-orders:
 test-fulfillment:
 	cd services/fulfillment-service && . .venv/bin/activate && pytest
 
+test-tracking:
+	cd services/tracking-service && go test ./...
+
 lint:
+	cd services/tracking-service && go vet ./...
 	cd services/orders-service && npm run lint && npm run typecheck
 	cd services/fulfillment-service && . .venv/bin/activate && ruff check src tests
 	cd web && npm run typecheck
