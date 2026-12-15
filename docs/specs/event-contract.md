@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define the only message that crosses from `orders-service` to `fulfillment-service`.
+Define the message that orders publishes to SNS. Fulfillment and [tracking](tracking-service.md) receive independent copies.
 
 ## Envelope
 
@@ -34,12 +34,16 @@ Canonical example: [`fixtures/order.created.json`](fixtures/order.created.json).
 | `order.notes` | string or null | Copied from the order. |
 | `order.createdAt` | string | ISO-8601 timestamp stored on the order. |
 
-## Consumer rules
+## Fulfillment consumer rules
 
 - Treat `order.id` as the idempotency key. A second event for the same order does not change the stored fulfillment record.
 - A body that is not this document is invalid. Do not delete that SQS message.
 - A transient dependency failure (DynamoDB, for example) also leaves the message on the queue.
 
+## Tracking adapter rules
+
+Project only the event identity, order ID, type and timestamp. Delete from the tracking queue after Kafka confirms publication. The [tracking spec](tracking-service.md) defines the Kafka records and replay policy.
+
 ## Out of scope
 
-No other event types. No shared schema package. Each service validates this document on its own side.
+The SNS topic carries only `order.created`. No shared schema package. Each service validates this document on its own side.
