@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create the local SNS topic, SQS queue, DLQ, subscription, and DynamoDB table.
+# Create the local SNS topic, SQS queues, DLQs, subscriptions, and DynamoDB table.
 # Idempotent: safe to run more than once against the same LocalStack.
 set -euo pipefail
 
@@ -30,45 +30,38 @@ if [[ "$ready" -ne 1 ]]; then
 fi
 
 TOPIC_ARN="$(aws_cli sns create-topic --name order-created --query TopicArn --output text)"
-DLQ_URL="$(aws_cli sqs create-queue --queue-name order-created-dlq --query QueueUrl --output text)"
-DLQ_ARN="$(aws_cli sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names QueueArn --query Attributes.QueueArn --output text)"
+attrs=$(mktemp)
+trap 'rm -f "$attrs"' EXIT
 
-aws_cli sqs create-queue --queue-name order-created >/dev/null
-QUEUE_URL="$(aws_cli sqs get-queue-url --queue-name order-created --query QueueUrl --output text)"
-QUEUE_ARN="$(aws_cli sqs get-queue-attributes --queue-url "$QUEUE_URL" --attribute-names QueueArn --query Attributes.QueueArn --output text)"
+subscribe_queue() {
+  local name="$1" dlq_url dlq_arn queue_url queue_arn count
+  dlq_url=$(aws_cli sqs create-queue --queue-name "${name}-dlq" --query QueueUrl --output text)
+  dlq_arn=$(aws_cli sqs get-queue-attributes --queue-url "$dlq_url" --attribute-names QueueArn --query Attributes.QueueArn --output text)
+  queue_url=$(aws_cli sqs create-queue --queue-name "$name" --query QueueUrl --output text)
+  queue_arn=$(aws_cli sqs get-queue-attributes --queue-url "$queue_url" --attribute-names QueueArn --query Attributes.QueueArn --output text)
 
-cat >/tmp/queue-attrs.json <<EOF
+  cat >"$attrs" <<EOF
 {
-  "QueueUrl": "${QUEUE_URL}",
+  "QueueUrl": "${queue_url}",
   "Attributes": {
     "VisibilityTimeout": "30",
-    "RedrivePolicy": "{\"deadLetterTargetArn\":\"${DLQ_ARN}\",\"maxReceiveCount\":\"5\"}"
+    "RedrivePolicy": "{\"deadLetterTargetArn\":\"${dlq_arn}\",\"maxReceiveCount\":\"5\"}",
+    "Policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AllowSNS\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"sns.amazonaws.com\"},\"Action\":\"sqs:SendMessage\",\"Resource\":\"${queue_arn}\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"${TOPIC_ARN}\"}}}]}"
   }
 }
 EOF
-aws_cli sqs set-queue-attributes --cli-input-json file:///tmp/queue-attrs.json
-
-cat >/tmp/queue-policy.json <<EOF
-{
-  "QueueUrl": "${QUEUE_URL}",
-  "Attributes": {
-    "Policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AllowSNS\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"sns.amazonaws.com\"},\"Action\":\"sqs:SendMessage\",\"Resource\":\"${QUEUE_ARN}\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"${TOPIC_ARN}\"}}}]}"
-  }
+  aws_cli sqs set-queue-attributes --cli-input-json "file://$attrs"
+  count=$(aws_cli sns list-subscriptions-by-topic --topic-arn "$TOPIC_ARN" \
+    --query "length(Subscriptions[?Endpoint=='${queue_arn}'])" --output text)
+  if [[ "$count" == "0" || "$count" == "None" ]]; then
+    aws_cli sns subscribe --topic-arn "$TOPIC_ARN" --protocol sqs \
+      --notification-endpoint "$queue_arn" --attributes RawMessageDelivery=false >/dev/null
+  fi
+  echo "$name queue=$queue_url dlq=$dlq_url"
 }
-EOF
-aws_cli sqs set-queue-attributes --cli-input-json file:///tmp/queue-policy.json
 
-EXISTING="$(aws_cli sns list-subscriptions-by-topic \
-  --topic-arn "$TOPIC_ARN" \
-  --query "length(Subscriptions[?Endpoint=='${QUEUE_ARN}'])" \
-  --output text)"
-if [[ "$EXISTING" == "0" || "$EXISTING" == "None" ]]; then
-  aws_cli sns subscribe \
-    --topic-arn "$TOPIC_ARN" \
-    --protocol sqs \
-    --notification-endpoint "$QUEUE_ARN" \
-    --attributes RawMessageDelivery=false >/dev/null
-fi
+subscribe_queue order-created
+subscribe_queue tracking-orders
 
 if ! aws_cli dynamodb describe-table --table-name fulfillments >/dev/null 2>&1; then
   aws_cli dynamodb create-table \
@@ -80,7 +73,4 @@ fi
 aws_cli dynamodb wait table-exists --table-name fulfillments
 
 echo "topic_arn=${TOPIC_ARN}"
-echo "queue_url=${QUEUE_URL}"
-echo "queue_arn=${QUEUE_ARN}"
-echo "dlq_url=${DLQ_URL}"
 echo "dynamodb_table=fulfillments"
